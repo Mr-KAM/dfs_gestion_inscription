@@ -1,5 +1,6 @@
 {% extends "zeus/base.html" %}
 {% from "_macros.html" import avatar, csrf, empty, page_head %}
+{% from "zeus/_quick_call.html" import quick_call_button, quick_call_modal with context %}
 {% block title %}{{ k.name }}{% endblock %}
 {% block content %}
 {% macro role_options(selected=None) %}<option value="">Sans fonction</option>
@@ -8,6 +9,8 @@
   <span class="meta"><i class="bi bi-person-workspace"></i>{{ k.staff | length }} coach(s)</span>{% endset %}
 {% call page_head(k.name, eyebrow='Classe · ' ~ cohort.name, back=url_for('zeus.cohort', cohort_id=cohort.id), back_label='Cohorte ' ~ cohort.name,
                   subtitle=k.description or None, meta=head_meta) %}
+  {% if call_targets %}{{ quick_call_button("Faire l'appel") }}
+  <a class="btn btn-outline-primary" href="{{ url_for('zeus.calendar', cohort=cohort.id, classe=k.id, programmer=1) }}"><i class="bi bi-calendar-plus" aria-hidden="true"></i> Programmer une séance</a>{% endif %}
   <a class="btn btn-outline-primary" href="{{ url_for('zeus.calendar', cohort=cohort.id, classe=k.id) }}"><i class="bi bi-calendar-week"></i> Calendrier</a>
   {% if can_message or is_admin %}<a class="btn btn-outline-primary" href="{{ url_for('zeus.messages', classe=k.id) }}"><i class="bi bi-chat-dots"></i> {{ 'Mes messages' if can_message else 'Revue des messages' }}</a>{% endif %}
   {% if is_admin %}<button class="btn btn-outline-primary" type="button" data-bs-toggle="collapse" data-bs-target="#edit-class"
@@ -127,4 +130,5 @@
     {% endif %}
   </div>
 </div>
+{% if call_targets %}{{ quick_call_modal(call_targets) }}{% endif %}
 {% endblock %}

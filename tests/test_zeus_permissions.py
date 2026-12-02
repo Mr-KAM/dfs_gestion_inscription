@@ -1,13 +1,15 @@
 """Zeus rights of a class manager (« Gestionnaire ») without any cohort-level access: he adds courses to the cohort's
-programme and edits those he added, programmes his class's sessions with a new course. Cohort-level rights are
-unchanged (admin, coach technique of the cohort)."""
+programme and edits those he added, programmes his class's sessions with a new course, opens a roll call now and
+sees the roll calls he may take. Cohort-level rights are unchanged (admin, coach technique of the cohort)."""
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
 
-from app.models import Cohort, CohortCoach, ZeusClass, ZeusClassCoach, ZeusClassMember, ZeusCourse, ZeusSession
+from app.models import Cohort, CohortCoach, ZeusAttendance, ZeusClass, ZeusClassCoach, ZeusClassMember, ZeusCourse, \
+    ZeusSession
 from app.services import settings_service, zeus_service
-from app.utils import utcnow
+from app.utils import as_utc, utcnow
 from tests.conftest import login, make_user
 from tests.test_portal import portal_login
 from tests.test_zeus import _student
@@ -52,6 +54,12 @@ def _as(client, user):
 
 def _course(name):
     return ZeusCourse.query.filter_by(name=name).one()
+
+
+def _call(client, cohort, klass=None, **extra):
+    """« Faire l'appel maintenant »."""
+    return client.post("/zeus/appels/maintenant",
+                       data={"target": f"{cohort.id}/{klass.id if klass else ''}", "hours": "2", **extra})
 
 
 # ---- the rules
@@ -152,3 +160,97 @@ def test_calendar_programmes_with_a_new_course(client, db, p):
     assert 'name="course_id"' in html and "ou nouveau cours" in html
     assert client.post("/zeus/calendrier", data={**slot, "class_id": p.data.id,
                                                  "new_course": "Refus"}).status_code == 403  # not his class
+
+
+# ---- roll calls
+
+def test_quick_roll_call(client, db, p):
+    _as(client, p.m)
+    html = client.get("/zeus/appels").get_data(as_text=True)
+    assert "Aucune séance sur la période : faites l&#39;appel maintenant" in html
+    assert 'action="/zeus/appels/maintenant"' in html and f'value="{p.x.id}/{p.web.id}"' in html
+    assert f'value="{p.x.id}/{p.data.id}"' not in html and f'value="{p.x.id}/"' not in html  # his class only
+
+    response = _call(client, p.x, p.web, new_course="Python", room="B12")
+    s = ZeusSession.query.one()
+    assert response.status_code == 302 and response.headers["Location"].endswith(f"/zeus/seances/{s.id}")
+    assert (s.klass, s.course.name, s.coach, s.room, s.is_live) == (p.web, "Python", p.m, "B12", True)
+    assert as_utc(s.ends_at) - as_utc(s.starts_at) == timedelta(hours=2)
+    assert _course("Python").created_by == p.m.id
+
+    # Running: the same session, no duplicate. Then the roll call itself.
+    page = client.post("/zeus/appels/maintenant", data={"target": f"{p.x.id}/{p.web.id}", "course_id": s.course_id},
+                       follow_redirects=True).get_data(as_text=True)
+    assert "Une séance est en cours : Python" in page and ZeusSession.query.count() == 1
+    client.post(f"/zeus/seances/{s.id}", data={"present": [p.a.id]})
+    assert [m.enrollment_id for m in ZeusAttendance.query] == [p.a.id]
+    html = client.get("/zeus/appels").get_data(as_text=True)
+    assert "En cours" in html and "1 / 2" in html
+
+    # Not his class, the whole cohort, another cohort, a forged target.
+    assert _call(client, p.x, p.data, course_id=s.course_id).status_code == 403
+    assert _call(client, p.x, course_id=s.course_id).status_code == 403
+    assert _call(client, p.y, course_id=s.course_id).status_code == 404
+    assert client.post("/zeus/appels/maintenant", data={"target": f"{p.x.id}/999"}).status_code == 403
+    assert ZeusSession.query.count() == 1
+
+    # Cohort level: the whole cohort too; an overlap never blocks a roll call, it is told.
+    _as(client, p.admin)
+    page = client.post("/zeus/appels/maintenant", data={"target": f"{p.x.id}/", "course_id": s.course_id},
+                       follow_redirects=True).get_data(as_text=True)
+    whole = ZeusSession.query.filter(ZeusSession.class_id.is_(None)).one()
+    assert "chevauchement" in page and "mêmes étudiants" in page and whole.coach is None
+
+
+def test_who_sees_and_opens_roll_calls(client, db, p):
+    python = ZeusCourse(cohort=p.x, name="Python")
+    now = utcnow()
+    web_s = ZeusSession(course=python, klass=p.web, starts_at=now - timedelta(minutes=30),
+                        ends_at=now + timedelta(hours=1))
+    data_s = ZeusSession(course=python, klass=p.data, starts_at=now - timedelta(days=1),
+                         ends_at=now - timedelta(days=1) + timedelta(hours=2))
+    db.session.add_all([python, web_s, data_s])
+    db.session.commit()
+
+    def rows(user):
+        _as(client, user)
+        html = client.get("/zeus/appels").get_data(as_text=True)
+        return {s.id for s in (web_s, data_s) if f"/zeus/seances/{s.id}" in html}, html
+
+    # A plain coach of Web (coach métier): his class's sessions (he is not their coach), no « appel maintenant ».
+    seen, html = rows(p.helper)
+    assert seen == {web_s.id} and 'action="/zeus/appels/maintenant"' not in html
+    assert client.post("/zeus/appels/maintenant", data={"target": f"{p.x.id}/{p.web.id}",
+                                                        "course_id": python.id}).status_code == 403
+    seen, html = rows(p.tm)  # coach métier, manager of Data
+    assert seen == {data_s.id} and f'value="{p.x.id}/{p.data.id}"' in html
+    assert rows(p.m)[0] == {web_s.id}
+    for user in (p.r, p.reception, p.admin):  # cohort level, the desk (read only), the admin: everything
+        seen, html = rows(user)
+        assert seen == {web_s.id, data_s.id}
+        assert ('action="/zeus/appels/maintenant"' in html) is (user is not p.reception)
+
+    # A coach with nothing to call: told who programmes.
+    db.session.delete(web_s)
+    db.session.commit()
+    seen, html = rows(p.helper)
+    assert not seen and "dès que leur gestionnaire les aura programmées" in html
+
+    # A student keeps his attendance page and cannot open a roll call.
+    _as(client, p.alpha)
+    assert "Mes présences" in client.get("/zeus/appels").get_data(as_text=True)
+    assert client.post("/zeus/appels/maintenant", data={"target": f"{p.x.id}/{p.web.id}",
+                                                        "course_id": python.id}).status_code == 403
+
+
+def test_class_page_shortcuts(client, p):
+    _as(client, p.m)
+    html = client.get(f"/zeus/classes/{p.web.id}").get_data(as_text=True)
+    assert 'data-bs-target="#quick-call"' in html and "Programmer une séance" in html
+    assert f'value="{p.x.id}/{p.web.id}"' in html and f'value="{p.x.id}/"' not in html
+    _as(client, p.admin)  # on a class page: that class only, even at cohort level
+    html = client.get(f"/zeus/classes/{p.web.id}").get_data(as_text=True)
+    assert f'value="{p.x.id}/{p.web.id}"' in html and f'value="{p.x.id}/"' not in html
+    _as(client, p.helper)
+    html = client.get(f"/zeus/classes/{p.web.id}").get_data(as_text=True)
+    assert 'data-bs-target="#quick-call"' not in html and "Programmer une séance" not in html

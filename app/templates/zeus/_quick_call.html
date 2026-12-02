@@ -1,0 +1,55 @@
+{# « Faire l'appel maintenant » (zeus.quick_call): opens the session of the class running now, else creates one that
+   starts now, then shows its roll call. targets: zeus_service.call_targets (one class only on its page). A course of
+   the class's cohort is checked by the server. Import "with context". #}
+{% macro quick_call_button(label="Faire l'appel maintenant", cls='btn btn-primary') -%}
+  <button type="button" class="{{ cls }}" data-bs-toggle="modal" data-bs-target="#quick-call">
+    <i class="bi bi-person-check" aria-hidden="true"></i> {{ label }}</button>
+{%- endmacro %}
+
+{% macro quick_call_modal(targets, hours=(1, 2, 3, 4, 7), default_hours=2) -%}
+{% set many = targets | length > 1 %}
+{% set with_courses = targets | selectattr('courses') | list %}
+{% set may_type = targets | selectattr('can_add_course') | list %}
+<div class="modal fade" id="quick-call" tabindex="-1" aria-labelledby="quick-call-title" aria-hidden="true">
+  <div class="modal-dialog"><div class="modal-content">
+    <form method="post" action="{{ url_for('zeus.quick_call') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="next" value="{{ request.full_path }}">
+      <div class="modal-header"><h2 class="modal-title h6" id="quick-call-title"><i class="bi bi-person-check" aria-hidden="true"></i> Faire l'appel maintenant</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fermer"></button></div>
+      <div class="modal-body">
+        <p class="small text-muted">La séance en cours de la classe est reprise ; sinon une séance commence maintenant. L'appel s'affiche ensuite.</p>
+        <div class="mb-2"><label class="form-label" for="qc-target">Pour</label>
+          <select class="form-select" id="qc-target" name="target" required>
+          {% for t in targets %}{% if many %}<optgroup label="Cohorte {{ t.cohort.name }}">{% endif %}
+            {% for k in t.classes %}<option value="{{ t.cohort.id }}/{{ k.id }}">Classe {{ k.name }}</option>{% endfor %}
+            {% if t.full %}<option value="{{ t.cohort.id }}/">Toute la cohorte</option>{% endif %}
+          {% if many %}</optgroup>{% endif %}{% endfor %}
+          </select></div>
+        {% if with_courses %}
+        <div class="mb-2"><label class="form-label" for="qc-course">Cours</label>
+          <select class="form-select" id="qc-course" name="course_id">
+          {% for t in with_courses %}{% if many %}<optgroup label="Cohorte {{ t.cohort.name }}">{% endif %}
+            {% for c in t.courses %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}
+          {% if many %}</optgroup>{% endif %}{% endfor %}
+          </select></div>
+        {% endif %}
+        {% if may_type %}
+        <div class="mb-2"><label class="form-label" for="qc-new-course">{{ 'ou nouveau cours' if with_courses else 'Cours' }}</label>
+          <input class="form-control" id="qc-new-course" name="new_course" maxlength="150" {{ 'required' if not with_courses }}
+                 {{ '' if with_courses else 'placeholder="Agriculture de précision"' | safe }} aria-describedby="qc-new-course-help">
+          <div class="form-text" id="qc-new-course-help">{{ 'Remplace le choix ci-dessus ; ajouté' if with_courses else 'Aucun cours au programme : celui-ci y sera ajouté' }} au programme de la cohorte.</div></div>
+        {% endif %}
+        <div class="row g-2">
+          <div class="col-6"><label class="form-label" for="qc-hours">Durée</label>
+            <select class="form-select" id="qc-hours" name="hours">{% for h in hours %}<option value="{{ h }}" {{ 'selected' if h == default_hours }}>{{ h }} h</option>{% endfor %}</select></div>
+          <div class="col-6"><label class="form-label" for="qc-room">Salle <span class="text-muted small">(optionnel)</span></label>
+            <input class="form-control" id="qc-room" name="room" maxlength="100"></div>
+        </div>
+      </div>
+      <div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Annuler</button>
+        <button class="btn btn-primary"><i class="bi bi-person-check" aria-hidden="true"></i> Ouvrir l'appel</button></div>
+    </form>
+  </div></div>
+</div>
+{%- endmacro %}

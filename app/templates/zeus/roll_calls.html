@@ -1,8 +1,12 @@
 {% extends "zeus/base.html" %}
 {% from "_macros.html" import empty, page_head %}
+{% from "zeus/_quick_call.html" import quick_call_button, quick_call_modal with context %}
 {% block title %}Appels{% endblock %}
 {% block content %}
-{% call page_head('Appels', eyebrow='Zeus · présences des cohortes', subtitle="Les séances des 30 derniers jours et de la semaine : ouvrez-en une pour faire l'appel (case à cocher ou QR code DFS).") %}{% endcall %}
+{% call page_head('Appels', eyebrow='Zeus · présences des cohortes', subtitle="Les séances des 30 derniers jours et de la semaine : ouvrez-en une pour faire l'appel (case à cocher ou QR code DFS).") %}
+  {% if call_targets %}{{ quick_call_button() }}
+  <a class="btn btn-outline-primary" href="{{ url_for('zeus.calendar', programmer=1) }}"><i class="bi bi-calendar-plus" aria-hidden="true"></i> Programmer</a>{% endif %}
+{% endcall %}
 <div class="card"><div class="table-responsive"><table class="table table-sm table-hover align-middle mb-0 zeus-rows">
   <thead><tr><th>Date</th><th>Cours</th><th>Pour</th><th>Coach</th><th>Présents</th></tr></thead>
   <tbody>
@@ -12,10 +16,20 @@
         <span class="zr-line">{{ s.starts_at | dt('%d/%m %H:%M') }} · {{ pour }}{% if s.coach %} · {{ s.coach.display_name }}{% endif %}</span></td>
       <td class="zr-hide">{{ pour }}</td>
       <td class="zr-hide">{{ s.coach.display_name if s.coach else '—' }}</td>
-      <td class="zr-side">{% if not s.marks and not s.is_past %}<span class="status status-info">À venir</span>
+      <td class="zr-side">{% if s.is_live %}<span class="status status-primary">En cours</span> {% endif %}
+        {% if not s.marks and not s.is_past %}{% if not s.is_live %}<span class="status status-info">À venir</span>{% endif %}
         {% else %}<span class="status {{ 'status-success' if s.marks | length >= expected else 'status-warning' }}">{{ s.marks | length }} / {{ expected }}</span>{% endif %}</td></tr>
   {% else %}
-    <tr><td colspan="5">{{ empty('person-check', 'Aucune séance sur la période.') }}</td></tr>
+    <tr><td colspan="5">
+      {% if call_targets %}
+      {{ empty('person-check', "Aucune séance sur la période : faites l'appel maintenant, ou programmez les séances de vos classes dans le calendrier.") }}
+      <div class="d-flex justify-content-center flex-wrap gap-2 pb-3">{{ quick_call_button() }}
+        <a class="btn btn-outline-primary" href="{{ url_for('zeus.calendar', programmer=1) }}"><i class="bi bi-calendar-plus" aria-hidden="true"></i> Programmer une séance</a></div>
+      {% else %}
+      {{ empty('person-check', "Aucune séance sur la période. Les séances de vos classes apparaîtront ici dès que leur gestionnaire les aura programmées.") }}
+      {% endif %}
+    </td></tr>
   {% endfor %}
   </tbody></table></div></div>
+{% if call_targets %}{{ quick_call_modal(call_targets, call_hours, default_hours) }}{% endif %}
 {% endblock %}

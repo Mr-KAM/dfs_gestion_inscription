@@ -10,7 +10,7 @@ from app.auth import _safe_next
 from app.extensions import db
 from app.models import (Cohort, Enrollment, User, ZeusBirthdayWish, ZeusClass, ZeusClassCoach, ZeusClassMember,
                         ZeusClassRole, ZeusCourse, ZeusNotification, ZeusSession)
-from app.models.user import ROLE_ADMIN, ROLE_TRADE_COACH
+from app.models.user import ROLE_ADMIN
 from app.services import (candidate_service, zeus_birthday_service, zeus_calendar_service, zeus_message_service,
                           zeus_service)
 from app.services.candidate_service import BusinessError
@@ -233,7 +233,8 @@ def klass(class_id: int):
                            can_message=zeus_message_service.on_team(k, current_user),
                            birthdays=zeus_birthday_service.upcoming(zeus_birthday_service.class_people(k), today),
                            birthdays_on=zeus_birthday_service.scope() != zeus_birthday_service.SCOPE_OFF, today=today,
-                           coach_choices=zeus_service.coach_choices(k) if can_manage else [])
+                           coach_choices=zeus_service.coach_choices(k) if can_manage else [],
+                           call_targets=zeus_service.call_targets(current_user, k) if can_manage else [])
 
 
 @bp.post("/invitations-coach/<int:link_id>")
@@ -655,7 +656,29 @@ def roll_calls():
     if request.method == "POST":
         abort(403)
     end = zeus_service.week_start(None) + timedelta(days=7)
-    sessions = zeus_service.sessions_for(current_user, end - timedelta(days=37), end)
-    if current_user.role == ROLE_TRADE_COACH:
-        sessions = [s for s in sessions if s.coach_id == current_user.id]  # coach métier: his sessions only
-    return render_template("zeus/roll_calls.html", sessions=list(reversed(sessions)))
+    sessions = zeus_service.roll_call_sessions(current_user, end - timedelta(days=37), end)
+    return render_template("zeus/roll_calls.html", sessions=list(reversed(sessions)),
+                           call_targets=zeus_service.call_targets(current_user),
+                           call_hours=zeus_service.CALL_HOURS, default_hours=zeus_service.DEFAULT_CALL_HOURS)
+
+
+@bp.post("/appels/maintenant")
+def quick_call():
+    """« Faire l'appel maintenant »: the session of the class running now, else a new one from now; then its roll
+    call. target: "<cohort id>/<class id>" ("<cohort id>/": the whole cohort)."""
+    cohort_id, _, class_id = request.form.get("target", "").partition("/")
+    c = _cohort(int(cohort_id) if cohort_id.isdigit() else 0)
+    k = next((k for k in zeus_service.classes_of(c) if str(k.id) == class_id), None)
+    if (class_id and k is None) or not zeus_service.can_schedule(current_user, c, k):
+        abort(403)
+    try:
+        s, created, conflicts = zeus_service.start_call(c, k, request.form, current_user)
+    except BusinessError as exc:
+        db.session.rollback()
+        flash(str(exc), "danger")
+        return _back(url_for("zeus.roll_calls"))
+    flash((f"Appel ouvert : {s.course.name}, séance du {zeus_service.slot_label(s.starts_at, s.ends_at, False)}."
+           if created else f"Une séance est en cours : {s.course.name}. Faites-en l'appel."), "success")
+    if conflicts:
+        flash("Attention, chevauchement : " + " ".join(conflicts[:3]), "warning")
+    return redirect(url_for("zeus.session", session_id=s.id))
