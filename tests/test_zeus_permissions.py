@@ -1,10 +1,11 @@
 """Zeus rights of a class manager (« Gestionnaire ») without any cohort-level access: he adds courses to the cohort's
-programme and edits those he added. Cohort-level rights are unchanged (admin, coach technique of the cohort)."""
+programme and edits those he added, programmes his class's sessions with a new course. Cohort-level rights are
+unchanged (admin, coach technique of the cohort)."""
 from types import SimpleNamespace
 
 import pytest
 
-from app.models import Cohort, CohortCoach, ZeusClass, ZeusClassCoach, ZeusClassMember, ZeusCourse
+from app.models import Cohort, CohortCoach, ZeusClass, ZeusClassCoach, ZeusClassMember, ZeusCourse, ZeusSession
 from app.services import settings_service, zeus_service
 from app.utils import utcnow
 from tests.conftest import login, make_user
@@ -119,3 +120,35 @@ def test_class_manager_adds_and_edits_his_courses(client, db, p):
     db.session.expire_all()
     assert python.name == "Python avancé"
     assert sorted(c.name for c in ZeusCourse.query) == ["Agro", "Python avancé", "SQL"]
+
+
+# ---- calendar: a new course typed in the « Programmer » form
+
+def test_calendar_programmes_with_a_new_course(client, db, p):
+    _as(client, p.m)
+    html = client.get(f"/zeus/calendrier?cohort={p.x.id}&programmer=1").get_data(as_text=True)
+    assert 'name="new_course"' in html and "Aucun cours au programme : celui-ci y sera ajouté" in html
+    assert "Ajoutez d'abord" not in html and "Programmer une séance" in html
+    slot = {"cohort_id": p.x.id, "class_id": p.web.id, "starts_at": "2026-01-05T08:00", "ends_at": "2026-01-05T10:00"}
+    client.post("/zeus/calendrier", data={**slot, "new_course": "Python"})
+    python = _course("Python")
+    s = ZeusSession.query.one()
+    assert (python.created_by, s.course, s.klass) == (p.m.id, python, p.web)
+
+    # Overlap: nothing saved, not even the new course; forced: both.
+    html = client.post("/zeus/calendrier", data={**slot, "new_course": "Réseaux"}).get_data(as_text=True)
+    assert "Conflit d'horaire" in html and 'value="Réseaux"' in html
+    assert ZeusSession.query.count() == 1 and [c.name for c in ZeusCourse.query] == ["Python"]
+    client.post("/zeus/calendrier", data={**slot, "new_course": "Réseaux", "force": "1"})
+    assert ZeusSession.query.count() == 2 and _course("Réseaux").created_by == p.m.id
+
+    # A typed name of the programme is that course (any case), never a duplicate.
+    client.post("/zeus/calendrier", data={**slot, "starts_at": "2026-01-06T08:00", "ends_at": "2026-01-06T10:00",
+                                          "course_id": python.id, "new_course": "python"})
+    assert ZeusCourse.query.count() == 2 and ZeusSession.query.order_by(ZeusSession.id.desc()).first().course == python
+
+    # Courses exist: chosen in the list, a new one still possible.
+    html = client.get(f"/zeus/calendrier?cohort={p.x.id}&programmer=1").get_data(as_text=True)
+    assert 'name="course_id"' in html and "ou nouveau cours" in html
+    assert client.post("/zeus/calendrier", data={**slot, "class_id": p.data.id,
+                                                 "new_course": "Refus"}).status_code == 403  # not his class

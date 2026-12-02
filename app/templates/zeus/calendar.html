@@ -59,7 +59,7 @@
   {% if choose %}<span>Choisissez une cohorte pour programmer une séance.</span>{% elif target %}<span class="d-none d-lg-inline">{{ "Le + d'un jour y programme une séance." if view.kind == 'mois' else 'Cliquez sur une heure libre pour y programmer une séance.' }}</span>{% endif %}
 </div>
 
-{% set slots = target is not none and form.courses %}
+{% set slots = target is not none and (form.courses or form.can_add_course) %}
 {% if view.kind == 'mois' %}{% include "zeus/_cal_month.html" %}{% else %}{% include "zeus/_cal_grid.html" %}{% endif %}
 
 {% if target %}
@@ -73,7 +73,7 @@
       <div class="modal-header"><h2 class="modal-title h6" id="schedule-title"><i class="bi bi-calendar-plus" aria-hidden="true"></i> Programmer une séance · {{ target.name }}</h2>
         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fermer"></button></div>
       <div class="modal-body">{{ session_fields(form, values, create=True, conflicts=conflicts, error=error, cohort=target) }}</div>
-      {% if form.courses %}<div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Annuler</button>
+      {% if form.courses or form.can_add_course %}<div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Annuler</button>
         <button class="btn btn-primary"><i class="bi bi-lightning-charge-fill" aria-hidden="true"></i> Programmer</button></div>{% endif %}
     </form>
   </div></div>

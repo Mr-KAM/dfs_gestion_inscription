@@ -492,7 +492,8 @@ def _calendar_page(args, pending=None, conflicts=None, error=None, target=None):
     if target is not None:
         classes, full = zeus_service.schedulable(current_user, target)
         form = {"classes": classes, "full": full, "courses": zeus_service.courses_of(target),
-                "coaches": zeus_service.cohort_coaches(target)}
+                "coaches": zeus_service.cohort_coaches(target),
+                "can_add_course": zeus_service.can_add_course(current_user, target)}
         if values is None:  # a new session: on the day shown (today in the current week / month), 08:00-10:00
             today = candidate_service.today()
             day = today if today in view.days else view.anchor

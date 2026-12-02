@@ -16,6 +16,7 @@ from flask import url_for
 from markupsafe import Markup
 from sqlalchemy import or_, select
 from sqlalchemy.orm import selectinload
+from werkzeug.datastructures import MultiDict
 
 from app.extensions import db
 from app.models import (Cohort, Enrollment, User, ZeusAttendance, ZeusClass, ZeusClassCoach, ZeusClassMember,
@@ -365,6 +366,25 @@ def save_course(cohort: Cohort, form, course: ZeusCourse | None = None, user=Non
     return course
 
 
+def _form_course(cohort: Cohort, form, user) -> ZeusCourse:
+    """The course of a new session: chosen in the programme, or typed in « nouveau cours » (the programme's course
+    of that name, else added to it, if the user may: can_add_course)."""
+    name = (form.get("new_course") or "").strip()[:150]
+    courses = courses_of(cohort)
+    if not name:
+        course = next((c for c in courses if c.id == form.get("course_id", type=int)), None)
+        if course is None:
+            raise BusinessError("Choisissez un cours de la cohorte.")
+        return course
+    same = next((c for c in courses if c.name.casefold() == name.casefold()), None)
+    if same is not None:
+        return same
+    if not can_add_course(user, cohort):
+        raise BusinessError("Seuls l'administrateur, les coachs de la cohorte et les gestionnaires de ses classes "
+                            "ajoutent des cours au programme.")
+    return _course(cohort, MultiDict({"name": name}), user=user)
+
+
 def courses_of(cohort: Cohort) -> list[ZeusCourse]:
     return db.session.scalars(select(ZeusCourse).where(ZeusCourse.cohort_id == cohort.id)
                               .order_by(ZeusCourse.name)).all()
@@ -380,9 +400,10 @@ def form_class(cohort: Cohort, form) -> ZeusClass | None:
     return next((k for k in classes_of(cohort) if str(k.id) == raw), None) if raw else None
 
 
-def _session_fields(cohort: Cohort, form) -> dict:
-    """The fields of a session form, checked (create and edit share them). Times in UTC."""
-    course = next((c for c in courses_of(cohort) if c.id == form.get("course_id", type=int)), None)
+def _session_fields(cohort: Cohort, form, course: ZeusCourse | None = None) -> dict:
+    """The fields of a session form, checked (create and edit share them). Times in UTC. course: already resolved
+    (a new session: _form_course)."""
+    course = course or next((c for c in courses_of(cohort) if c.id == form.get("course_id", type=int)), None)
     if course is None:
         raise BusinessError("Choisissez un cours de la cohorte.")
     klass = form_class(cohort, form)
@@ -476,9 +497,10 @@ def _notify(session: ZeusSession, kind: str, user, before: str | None = None, se
 
 def create_sessions(cohort: Cohort, form, user, notify: bool = False,
                     force: bool = False) -> tuple[list[ZeusSession], list[str]]:
-    """A session, and `repeat` weekly copies (same local time, DST-safe). Overlaps with other sessions: nothing is
-    saved unless forced; returns (the sessions saved, the conflicts)."""
-    f = _session_fields(cohort, form)
+    """A session, and `repeat` weekly copies (same local time, DST-safe), of a course of the programme or of a new
+    one (new_course). Overlaps with other sessions: nothing is saved unless forced (not even the new course);
+    returns (the sessions saved, the conflicts)."""
+    f = _session_fields(cohort, form, _form_course(cohort, form, user))
     repeat = max(0, min(form.get("repeat", 0, type=int) or 0, MAX_REPEAT))
     tz = school_tz()
     local_start, local_end = f["starts"].astimezone(tz), f["ends"].astimezone(tz)
@@ -486,6 +508,7 @@ def create_sessions(cohort: Cohort, form, user, notify: bool = False,
               (local_end + timedelta(weeks=n)).astimezone(timezone.utc)) for n in range(repeat + 1)]
     conflicts = session_conflicts(user, slots, cohort, f["klass"], f["coach"], f["room"])
     if conflicts and not force:
+        db.session.rollback()
         return [], conflicts
     sessions = [ZeusSession(course=f["course"], klass=f["klass"], starts_at=a, ends_at=b, room=f["room"],
                             coach=f["coach"], created_by=user.id) for a, b in slots]
