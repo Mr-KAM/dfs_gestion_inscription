@@ -211,6 +211,7 @@ PostgreSQL n'est **jamais publié** hors du réseau Docker (pas de `ports:` sur 
 | 0041 | messagerie de classe Zeus : conversations (étudiant × classe), messages, marqueurs de lecture |
 | 0042 | messagerie Zeus en tête-à-tête : une conversation par étudiant, classe et coach (`coach_id`) |
 | 0043 | anniversaires Zeus : jour et mois des comptes staff, masquage, rappel « Plus tard », vœux d'anniversaire |
+| 0044 | cours Zeus : auteur du cours (`created_by`), un gestionnaire de classe modifie les cours qu'il a ajoutés |
 
 Les migrations 0007 à 0009 sont des **mises à jour de données** (cases « Validé » cochées pour les tests terminés et les admis au SAS) : elles ne s'annulent pas.
 

@@ -22,7 +22,7 @@
       {% endfor %}
       </ul></div>
   </div>
-  {% if can_manage %}
+  {% if can_edit %}
   <div class="col-lg-5">
     <form class="card card-body" method="post">{{ csrf() }}
       <h2 class="h6"><i class="bi bi-pencil"></i> Modifier le cours</h2>

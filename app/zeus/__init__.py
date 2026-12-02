@@ -109,7 +109,9 @@ def cohort(cohort_id: int):
     return render_template("zeus/cohort.html", cohort=c, classes=zeus_service.classes_of(c),
                            courses=zeus_service.courses_of(c),
                            coaches=zeus_service.cohort_coaches(c),
-                           can_manage=zeus_service.can_manage(current_user, c), can_enrollments=can_enrollments)
+                           can_manage=zeus_service.can_manage(current_user, c),
+                           can_add_course=zeus_service.can_add_course(current_user, c),
+                           can_enrollments=can_enrollments)
 
 
 @bp.post("/cohortes/<int:cohort_id>/classes")
@@ -127,10 +129,12 @@ def class_create(cohort_id: int):
 
 @bp.post("/cohortes/<int:cohort_id>/cours")
 def course_create(cohort_id: int):
+    """Cohort level, or a manager of one of the cohort's classes (the programme is shared by the classes)."""
     c = _cohort(cohort_id)
-    _require_manage(c)
+    if not zeus_service.can_add_course(current_user, c):
+        abort(403)
     try:
-        course = zeus_service.save_course(c, request.form)
+        course = zeus_service.save_course(c, request.form, user=current_user)
         flash(f"Cours « {course.name} » ajouté.", "success")
     except BusinessError as exc:
         db.session.rollback()
@@ -142,8 +146,10 @@ def course_create(cohort_id: int):
 def course(course_id: int):
     course = db.get_or_404(ZeusCourse, course_id)
     c = _cohort(course.cohort_id)
+    can_edit = zeus_service.can_edit_course(current_user, course)
     if request.method == "POST":
-        _require_manage(c)
+        if not can_edit:
+            abort(403)
         try:
             zeus_service.save_course(c, request.form, course)
             flash("Cours enregistré.", "success")
@@ -153,7 +159,7 @@ def course(course_id: int):
         return redirect(url_for("zeus.course", course_id=course.id))
     classes, full = zeus_service.schedulable(current_user, c)
     return render_template("zeus/course.html", course=course, cohort=c, coaches=zeus_service.cohort_coaches(c),
-                           can_manage=zeus_service.can_manage(current_user, c), can_schedule=bool(classes or full))
+                           can_edit=can_edit, can_schedule=bool(classes or full))
 
 
 # ---- classes and invitations

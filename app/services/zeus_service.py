@@ -1,4 +1,13 @@
-"""Zeus mode: who may enter, classes and invitations, courses, scheduled sessions, roll calls (DFS matricule)."""
+"""Zeus mode: who may enter, classes and invitations, courses, scheduled sessions, roll calls (DFS matricule).
+
+Who may do what (checked here, server side; the pages only hide what one cannot do):
+* cohort level (can_manage): the admin, or a coach technique the admin gave the cohort to. Creates classes, adds
+  and edits every course, schedules for the whole cohort or any class, calls every session.
+* class manager (« Gestionnaire », can_manage_class): runs his class (students, coaches invited, sessions, roll
+  calls), adds courses to the cohort's programme and edits those he added.
+* coach of a class (can_teach_class): calls the sessions of his class (and those he gives), writes to it.
+* reception / residence: read every cohort; the student: his cohort, his classes, his attendance.
+"""
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -115,6 +124,24 @@ def can_call(user, session: ZeusSession) -> bool:
     """Roll call: cohort level, the coach giving the session, or a coach of the session's class."""
     return (can_manage(user, session.course.cohort) or session.coach_id == user.id
             or (session.klass is not None and can_teach_class(user, session.klass)))
+
+
+def manages_a_class(user, cohort: Cohort) -> bool:
+    """The admin, or an accepted manager of one of the cohort's classes."""
+    return user.role == ROLE_ADMIN or any(link.is_manager and link.accepted_at and link.klass.cohort_id == cohort.id
+                                          for link in user.zeus_class_links)
+
+
+def can_add_course(user, cohort: Cohort) -> bool:
+    """Add a course to the cohort's programme (shared by its classes): cohort level, or a manager of one of its
+    classes (he schedules his class's sessions, each of a course of the programme)."""
+    return can_manage(user, cohort) or manages_a_class(user, cohort)
+
+
+def can_edit_course(user, course: ZeusCourse) -> bool:
+    """Cohort level: every course of the programme. A class manager: the courses he added, while he still manages
+    one of the cohort's classes."""
+    return can_manage(user, course.cohort) or (course.created_by == user.id and manages_a_class(user, course.cohort))
 
 
 def cohort_coaches(cohort: Cohort) -> list[User]:
@@ -313,20 +340,27 @@ def _coach_id(cohort: Cohort, form) -> int | None:
     return coach_id
 
 
-def save_course(cohort: Cohort, form, course: ZeusCourse | None = None) -> ZeusCourse:
+def _course(cohort: Cohort, form, course: ZeusCourse | None = None, user=None) -> ZeusCourse:
+    """A course checked and flushed, not committed (a new one may come with the sessions using it). user: who
+    adds it (its owner: a class manager edits the courses he added)."""
     name = form.get("name", "").strip()[:150]
     if not name:
         raise BusinessError("Indiquez le nom du cours.")
     if db.session.scalar(select(ZeusCourse.id).where(ZeusCourse.cohort_id == cohort.id, ZeusCourse.name == name,
                                                      ZeusCourse.id != (course.id if course else 0))):
         raise BusinessError(f"Le cours « {name} » existe déjà dans cette cohorte.")
-    course = course or ZeusCourse(cohort=cohort)
+    course = course or ZeusCourse(cohort=cohort, created_by=user.id if user else None)
     course.name, course.description = name, form.get("description", "").strip()[:255]
     course.hours = max(0, min(form.get("hours", 0, type=int) or 0, 2000))
     course.coach_id = _coach_id(cohort, form)
     db.session.add(course)
     db.session.flush()
     audit_service.log("zeus_update", course, {"course": name, "hours": course.hours})
+    return course
+
+
+def save_course(cohort: Cohort, form, course: ZeusCourse | None = None, user=None) -> ZeusCourse:
+    course = _course(cohort, form, course, user)
     db.session.commit()
     return course
 

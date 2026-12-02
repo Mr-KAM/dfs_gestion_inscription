@@ -63,7 +63,7 @@
       <tr><td colspan="5">{{ empty('journal-bookmark', 'Aucun cours au programme.') }}</td></tr>
     {% endfor %}
     </tbody></table></div>
-  {% if can_manage %}
+  {% if can_add_course %}
   <form class="card-body border-top row g-2 align-items-end" method="post" action="{{ url_for('zeus.course_create', cohort_id=cohort.id) }}">{{ csrf() }}
     <div class="col-md-5"><label class="form-label" for="course-name">Nouveau cours</label><input class="form-control" id="course-name" name="name" maxlength="150" required placeholder="Agriculture de précision"></div>
     <div class="col-md-4"><label class="form-label" for="course-coach">Coach</label>
