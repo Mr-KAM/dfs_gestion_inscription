@@ -94,7 +94,8 @@ class ZeusClassMember(db.Model):
 
 
 class ZeusCourse(db.Model):
-    """A course of the cohort's programme, with its planned volume of hours."""
+    """A course of the cohort's programme (shared by its classes), with its planned volume of hours. Added by the
+    admin, a coach of the cohort or a manager of one of its classes (created_by: he edits the courses he added)."""
     __tablename__ = "zeus_courses"
 
     id = db.Column(db.Integer, primary_key=True)
@@ -103,9 +104,10 @@ class ZeusCourse(db.Model):
     description = db.Column(db.String(255), default="")
     hours = db.Column(db.Integer, nullable=False, default=0)
     coach_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="SET NULL"))
+    created_by = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="SET NULL"))
 
     cohort = db.relationship("Cohort")
-    coach = db.relationship("User")
+    coach = db.relationship("User", foreign_keys=[coach_id])
     sessions = db.relationship("ZeusSession", back_populates="course", cascade="all, delete-orphan",
                                order_by="ZeusSession.starts_at")
 

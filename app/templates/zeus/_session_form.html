@@ -12,10 +12,20 @@
       <label class="form-check-label fw-semibold" for="{{ prefix }}force">{{ 'Programmer' if create else 'Enregistrer' }} malgré les conflits</label></div>
   </div>
   {% endif %}
+  {% set typed = create and f.can_add_course %}{# a new course may be typed: added to the cohort's programme #}
+  {% if f.courses or typed %}
   {% if f.courses %}
   <div class="mb-2"><label class="form-label" for="{{ prefix }}course_id">Cours</label>
     <select class="form-select" id="{{ prefix }}course_id" name="course_id" required>
       {% for c in f.courses %}<option value="{{ c.id }}" {{ 'selected' if (v.get('course_id') or '') | string == c.id | string }}>{{ c.name }}</option>{% endfor %}</select></div>
+  {% if typed %}<div class="mb-2"><label class="form-label" for="{{ prefix }}new_course">ou nouveau cours <span class="text-muted small">(remplace le choix ci-dessus)</span></label>
+    <input class="form-control" id="{{ prefix }}new_course" name="new_course" maxlength="150" value="{{ v.get('new_course') or '' }}" aria-describedby="{{ prefix }}new_course-help">
+    <div class="form-text" id="{{ prefix }}new_course-help">Ajouté au programme de la cohorte.</div></div>{% endif %}
+  {% else %}
+  <div class="mb-2"><label class="form-label" for="{{ prefix }}new_course">Cours</label>
+    <input class="form-control" id="{{ prefix }}new_course" name="new_course" maxlength="150" required value="{{ v.get('new_course') or '' }}" placeholder="Agriculture de précision" aria-describedby="{{ prefix }}new_course-help">
+    <div class="form-text" id="{{ prefix }}new_course-help">Aucun cours au programme : celui-ci y sera ajouté.</div></div>
+  {% endif %}
   <div class="mb-2"><label class="form-label" for="{{ prefix }}class_id">Pour</label>
     <select class="form-select" id="{{ prefix }}class_id" name="class_id" {{ "required" if not f.full }}>
       {% if f.full %}<option value="">Toute la cohorte</option>{% endif %}
@@ -42,6 +52,7 @@
     <label class="form-check-label" for="{{ prefix }}notify">Prévenir les étudiants <span class="text-muted small">(notification Zeus)</span></label></div>
   {% endif %}
   {% else %}
-  <p class="text-muted small mb-0">Ajoutez d'abord un cours au programme de la {% if cohort %}<a href="{{ url_for('zeus.cohort', cohort_id=cohort.id) }}#cours">cohorte</a>{% else %}cohorte{% endif %}.</p>
+  <p class="text-muted small mb-0">Aucun cours au programme de la {% if cohort %}<a href="{{ url_for('zeus.cohort', cohort_id=cohort.id) }}#cours">cohorte</a>{% else %}cohorte{% endif %} :
+    demandez à l'administrateur, à un coach de la cohorte ou au gestionnaire de votre classe d'en ajouter un.</p>
   {% endif %}
 {%- endmacro %}

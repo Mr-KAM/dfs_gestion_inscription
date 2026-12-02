@@ -1,5 +1,15 @@
-"""Zeus mode: who may enter, classes and invitations, courses, scheduled sessions, roll calls (DFS matricule)."""
+"""Zeus mode: who may enter, classes and invitations, courses, scheduled sessions, roll calls (DFS matricule).
+
+Who may do what (checked here, server side; the pages only hide what one cannot do):
+* cohort level (can_manage): the admin, or a coach technique the admin gave the cohort to. Creates classes, adds
+  and edits every course, schedules for the whole cohort or any class, calls every session.
+* class manager (« Gestionnaire », can_manage_class): runs his class (students, coaches invited, sessions, roll
+  calls), adds courses to the cohort's programme and edits those he added, opens a roll call now.
+* coach of a class (can_teach_class): calls the sessions of his class (and those he gives), writes to it.
+* reception / residence: read every cohort; the student: his cohort, his classes, his attendance.
+"""
 from datetime import date, datetime, timedelta, timezone
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 import segno
@@ -7,6 +17,7 @@ from flask import url_for
 from markupsafe import Markup
 from sqlalchemy import or_, select
 from sqlalchemy.orm import selectinload
+from werkzeug.datastructures import MultiDict
 
 from app.extensions import db
 from app.models import (Cohort, Enrollment, User, ZeusAttendance, ZeusClass, ZeusClassCoach, ZeusClassMember,
@@ -22,6 +33,7 @@ DESK_ROLES = (ROLE_ADMIN, ROLE_RECEPTION, ROLE_RESIDENCE)  # every cohort, read 
 WEEKDAYS = ("lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche")
 MAX_SESSION_HOURS = 24
 MAX_REPEAT = 20  # weekly copies of a new session, at most
+CALL_HOURS, DEFAULT_CALL_HOURS = (1, 2, 3, 4, 7), 2  # « Faire l'appel maintenant »: the session's length (as the SAS)
 MIN_YEAR, MAX_YEAR = 2000, 2100  # dates outside: today (no overflow on prev / next)
 
 
@@ -115,6 +127,56 @@ def can_call(user, session: ZeusSession) -> bool:
     """Roll call: cohort level, the coach giving the session, or a coach of the session's class."""
     return (can_manage(user, session.course.cohort) or session.coach_id == user.id
             or (session.klass is not None and can_teach_class(user, session.klass)))
+
+
+def manages_a_class(user, cohort: Cohort) -> bool:
+    """The admin, or an accepted manager of one of the cohort's classes."""
+    return user.role == ROLE_ADMIN or any(link.is_manager and link.accepted_at and link.klass.cohort_id == cohort.id
+                                          for link in user.zeus_class_links)
+
+
+def can_add_course(user, cohort: Cohort) -> bool:
+    """Add a course to the cohort's programme (shared by its classes): cohort level, or a manager of one of its
+    classes (he schedules his class's sessions, each of a course of the programme)."""
+    return can_manage(user, cohort) or manages_a_class(user, cohort)
+
+
+def can_edit_course(user, course: ZeusCourse) -> bool:
+    """Cohort level: every course of the programme. A class manager: the courses he added, while he still manages
+    one of the cohort's classes."""
+    return can_manage(user, course.cohort) or (course.created_by == user.id and manages_a_class(user, course.cohort))
+
+
+def roll_call_sessions(user, start: datetime, end: datetime) -> list[ZeusSession]:
+    """The « Appels » list: a coach (technique or métier), the sessions he may call; the admin and the desk, every
+    session of their cohorts."""
+    sessions = sessions_for(user, start, end)
+    if user.role in COACH_ROLES:
+        sessions = [s for s in sessions if can_call(user, s)]
+    return sessions
+
+
+class CallTarget(NamedTuple):
+    """Where « Faire l'appel maintenant » may open a session: the classes (and the whole cohort?) one schedules for,
+    the courses to choose from, and whether a new course may be typed."""
+    cohort: Cohort
+    classes: list
+    full: bool
+    courses: list
+    can_add_course: bool
+
+
+def call_targets(user, klass: ZeusClass | None = None) -> list[CallTarget]:
+    """The cohorts where the user may open a roll call now (he schedules there: schedulable); klass: that class
+    only (its page)."""
+    targets = []
+    for cohort in ([klass.cohort] if klass is not None else cohorts_for(user)):
+        classes, full = schedulable(user, cohort)
+        if klass is not None:
+            classes, full = [k for k in classes if k.id == klass.id], False
+        if classes or full:
+            targets.append(CallTarget(cohort, classes, full, courses_of(cohort), can_add_course(user, cohort)))
+    return targets
 
 
 def cohort_coaches(cohort: Cohort) -> list[User]:
@@ -313,22 +375,48 @@ def _coach_id(cohort: Cohort, form) -> int | None:
     return coach_id
 
 
-def save_course(cohort: Cohort, form, course: ZeusCourse | None = None) -> ZeusCourse:
+def _course(cohort: Cohort, form, course: ZeusCourse | None = None, user=None) -> ZeusCourse:
+    """A course checked and flushed, not committed (a new one may come with the sessions using it). user: who
+    adds it (its owner: a class manager edits the courses he added)."""
     name = form.get("name", "").strip()[:150]
     if not name:
         raise BusinessError("Indiquez le nom du cours.")
     if db.session.scalar(select(ZeusCourse.id).where(ZeusCourse.cohort_id == cohort.id, ZeusCourse.name == name,
                                                      ZeusCourse.id != (course.id if course else 0))):
         raise BusinessError(f"Le cours « {name} » existe déjà dans cette cohorte.")
-    course = course or ZeusCourse(cohort=cohort)
+    course = course or ZeusCourse(cohort=cohort, created_by=user.id if user else None)
     course.name, course.description = name, form.get("description", "").strip()[:255]
     course.hours = max(0, min(form.get("hours", 0, type=int) or 0, 2000))
     course.coach_id = _coach_id(cohort, form)
     db.session.add(course)
     db.session.flush()
     audit_service.log("zeus_update", course, {"course": name, "hours": course.hours})
+    return course
+
+
+def save_course(cohort: Cohort, form, course: ZeusCourse | None = None, user=None) -> ZeusCourse:
+    course = _course(cohort, form, course, user)
     db.session.commit()
     return course
+
+
+def _form_course(cohort: Cohort, form, user) -> ZeusCourse:
+    """The course of a new session: chosen in the programme, or typed in « nouveau cours » (the programme's course
+    of that name, else added to it, if the user may: can_add_course)."""
+    name = (form.get("new_course") or "").strip()[:150]
+    courses = courses_of(cohort)
+    if not name:
+        course = next((c for c in courses if c.id == form.get("course_id", type=int)), None)
+        if course is None:
+            raise BusinessError("Choisissez un cours de la cohorte.")
+        return course
+    same = next((c for c in courses if c.name.casefold() == name.casefold()), None)
+    if same is not None:
+        return same
+    if not can_add_course(user, cohort):
+        raise BusinessError("Seuls l'administrateur, les coachs de la cohorte et les gestionnaires de ses classes "
+                            "ajoutent des cours au programme.")
+    return _course(cohort, MultiDict({"name": name}), user=user)
 
 
 def courses_of(cohort: Cohort) -> list[ZeusCourse]:
@@ -346,9 +434,10 @@ def form_class(cohort: Cohort, form) -> ZeusClass | None:
     return next((k for k in classes_of(cohort) if str(k.id) == raw), None) if raw else None
 
 
-def _session_fields(cohort: Cohort, form) -> dict:
-    """The fields of a session form, checked (create and edit share them). Times in UTC."""
-    course = next((c for c in courses_of(cohort) if c.id == form.get("course_id", type=int)), None)
+def _session_fields(cohort: Cohort, form, course: ZeusCourse | None = None) -> dict:
+    """The fields of a session form, checked (create and edit share them). Times in UTC. course: already resolved
+    (a new session: _form_course)."""
+    course = course or next((c for c in courses_of(cohort) if c.id == form.get("course_id", type=int)), None)
     if course is None:
         raise BusinessError("Choisissez un cours de la cohorte.")
     klass = form_class(cohort, form)
@@ -442,9 +531,10 @@ def _notify(session: ZeusSession, kind: str, user, before: str | None = None, se
 
 def create_sessions(cohort: Cohort, form, user, notify: bool = False,
                     force: bool = False) -> tuple[list[ZeusSession], list[str]]:
-    """A session, and `repeat` weekly copies (same local time, DST-safe). Overlaps with other sessions: nothing is
-    saved unless forced; returns (the sessions saved, the conflicts)."""
-    f = _session_fields(cohort, form)
+    """A session, and `repeat` weekly copies (same local time, DST-safe), of a course of the programme or of a new
+    one (new_course). Overlaps with other sessions: nothing is saved unless forced (not even the new course);
+    returns (the sessions saved, the conflicts)."""
+    f = _session_fields(cohort, form, _form_course(cohort, form, user))
     repeat = max(0, min(form.get("repeat", 0, type=int) or 0, MAX_REPEAT))
     tz = school_tz()
     local_start, local_end = f["starts"].astimezone(tz), f["ends"].astimezone(tz)
@@ -452,6 +542,7 @@ def create_sessions(cohort: Cohort, form, user, notify: bool = False,
               (local_end + timedelta(weeks=n)).astimezone(timezone.utc)) for n in range(repeat + 1)]
     conflicts = session_conflicts(user, slots, cohort, f["klass"], f["coach"], f["room"])
     if conflicts and not force:
+        db.session.rollback()
         return [], conflicts
     sessions = [ZeusSession(course=f["course"], klass=f["klass"], starts_at=a, ends_at=b, room=f["room"],
                             coach=f["coach"], created_by=user.id) for a, b in slots]
@@ -466,6 +557,33 @@ def create_sessions(cohort: Cohort, form, user, notify: bool = False,
         _notify(sessions[0], "created", user, series=sessions)
     db.session.commit()
     return sessions, conflicts
+
+
+def start_call(cohort: Cohort, klass: ZeusClass | None, form, user) -> tuple[ZeusSession, bool, list[str]]:
+    """« Faire l'appel maintenant » (the caller schedules for the class: can_schedule). The session running now for
+    the class (or the whole cohort) that he may call, else a new one from now for `hours` hours, of a course of the
+    programme or a new one. Overlaps never block it: they are returned, and audit logged as forced.
+    Returns (the session, created, the conflicts)."""
+    now = utcnow()
+    running = db.session.scalars(select(ZeusSession).join(ZeusCourse).where(
+        ZeusCourse.cohort_id == cohort.id, ZeusSession.starts_at <= now, ZeusSession.ends_at > now,
+        or_(ZeusSession.class_id.is_(None), ZeusSession.class_id == (klass.id if klass else None)))
+        .order_by(ZeusSession.starts_at)).all()
+    running.sort(key=lambda s: s.class_id is None)  # the class's own session first
+    for s in running:
+        if can_call(user, s):
+            return s, False, []
+    hours = form.get("hours", type=int)
+    hours = hours if hours in CALL_HOURS else DEFAULT_CALL_HOURS
+    start = datetime.now(school_tz()).replace(second=0, microsecond=0)
+    data = MultiDict({
+        "course_id": form.get("course_id", ""), "new_course": form.get("new_course", ""),
+        "class_id": str(klass.id) if klass else "", "room": form.get("room", ""),
+        "starts_at": start.strftime("%Y-%m-%dT%H:%M"),
+        "ends_at": (start + timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M"),
+        "coach_id": str(user.id) if user in cohort_coaches(cohort) else ""})
+    sessions, conflicts = create_sessions(cohort, data, user, force=True)
+    return sessions[0], True, conflicts
 
 
 def update_session(session: ZeusSession, form, user, notify: bool = False, force: bool = False) -> list[str]:
