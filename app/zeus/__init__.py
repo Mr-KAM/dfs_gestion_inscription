@@ -651,7 +651,7 @@ def roll_calls():
                 flash(str(exc), "danger")
             return redirect(url_for("zeus.roll_calls"))
         return allow_camera(make_response(render_template(
-            "zeus/my_attendance.html", e=e, rows=zeus_service.student_attendance(e, current_user),
+            "zeus/my_attendance.html", e=e, rows=zeus_service.student_attendance(e),
             code=request.args.get("code", "")[:200])))
     if request.method == "POST":
         abort(403)

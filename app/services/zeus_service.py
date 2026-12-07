@@ -800,9 +800,46 @@ def self_mark(enrollment: Enrollment, code: str, user) -> tuple[ZeusSession, boo
     return s, True
 
 
-def student_attendance(enrollment: Enrollment, user) -> list[tuple[ZeusSession, bool]]:
-    """The student's past sessions, most recent first, with present / absent."""
-    sessions = [s for s in sessions_for(user, datetime(2000, 1, 1, tzinfo=timezone.utc), utcnow()) if s.is_past]
-    present = {m.session_id for m in db.session.scalars(select(ZeusAttendance).where(
-        ZeusAttendance.enrollment_id == enrollment.id))}
-    return [(s, s.id in present) for s in reversed(sessions)]
+AttendanceRows = list[tuple[ZeusSession, ZeusAttendance | None]]
+
+
+def attendance_by_enrollment(enrollments: list[Enrollment]) -> dict[int, AttendanceRows]:
+    """Each student's past sessions counted for his presence, most recent first, with his mark (None: absent): the
+    whole-cohort sessions and those of the classes he joined. A mark always counts; without one, a session counts
+    once it ended after he joined (the class, or the cohort for a whole-cohort session): no absence before joining.
+    Whoever looks (the student, his coaches) gets the same rows. Three queries for any number of students."""
+    if not enrollments:
+        return {}
+    ids = [e.id for e in enrollments]
+    joined: dict[int, dict[int, datetime]] = {}
+    for m in db.session.scalars(select(ZeusClassMember).where(ZeusClassMember.enrollment_id.in_(ids),
+                                                              ZeusClassMember.joined_at.is_not(None))):
+        joined.setdefault(m.enrollment_id, {})[m.class_id] = as_utc(m.joined_at)
+    sessions = db.session.scalars(select(ZeusSession).join(ZeusCourse).where(
+        ZeusCourse.cohort_id.in_({e.cohort_id for e in enrollments}), ZeusSession.ends_at <= utcnow(),
+        or_(ZeusSession.class_id.is_(None), ZeusSession.class_id.in_({k for c in joined.values() for k in c})))
+        .options(selectinload(ZeusSession.course), selectinload(ZeusSession.klass), selectinload(ZeusSession.coach))
+        .order_by(ZeusSession.starts_at.desc(), ZeusSession.id.desc())).all()
+    marks = {(m.enrollment_id, m.session_id): m for m in db.session.scalars(select(ZeusAttendance).where(
+        ZeusAttendance.enrollment_id.in_(ids)))}
+    result = {}
+    for e in enrollments:
+        classes, registered, rows = joined.get(e.id, {}), as_utc(e.validated_at), []
+        for s in sessions:
+            if s.course.cohort_id != e.cohort_id or (s.class_id is not None and s.class_id not in classes):
+                continue
+            mark, since = marks.get((e.id, s.id)), classes[s.class_id] if s.class_id else registered
+            if mark or since is None or as_utc(s.ends_at) > since:
+                rows.append((s, mark))
+        result[e.id] = rows
+    return result
+
+
+def attendance_rows(enrollment: Enrollment) -> AttendanceRows:
+    """One student's attendance_by_enrollment: his profile, « Mes présences »."""
+    return attendance_by_enrollment([enrollment])[enrollment.id]
+
+
+def student_attendance(enrollment: Enrollment) -> list[tuple[ZeusSession, bool]]:
+    """« Mes présences »: attendance_rows, present / absent."""
+    return [(s, mark is not None) for s, mark in attendance_rows(enrollment)]
