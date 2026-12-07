@@ -1,5 +1,5 @@
 {% extends "zeus/base.html" %}
-{% from "_macros.html" import avatar, csrf, empty, page_head %}
+{% from "_macros.html" import avatar, csrf, empty, page_head, stat %}
 {% from "zeus/_quick_call.html" import quick_call_button, quick_call_modal with context %}
 {% block title %}{{ k.name }}{% endblock %}
 {% block content %}
@@ -12,6 +12,7 @@
   {% if call_targets %}{{ quick_call_button("Faire l'appel") }}
   <a class="btn btn-outline-primary" href="{{ url_for('zeus.calendar', cohort=cohort.id, classe=k.id, programmer=1) }}"><i class="bi bi-calendar-plus" aria-hidden="true"></i> Programmer une séance</a>{% endif %}
   <a class="btn btn-outline-primary" href="{{ url_for('zeus.calendar', cohort=cohort.id, classe=k.id) }}"><i class="bi bi-calendar-week"></i> Calendrier</a>
+  {% if follow %}<a class="btn btn-outline-primary" href="{{ url_for('zeus.class_export', class_id=k.id) }}" download><i class="bi bi-filetype-csv"></i> Exporter (CSV)</a>{% endif %}
   {% if can_message or is_admin %}<a class="btn btn-outline-primary" href="{{ url_for('zeus.messages', classe=k.id) }}"><i class="bi bi-chat-dots"></i> {{ 'Mes messages' if can_message else 'Revue des messages' }}</a>{% endif %}
   {% if is_admin %}<button class="btn btn-outline-primary" type="button" data-bs-toggle="collapse" data-bs-target="#edit-class"
           aria-expanded="false" aria-controls="edit-class"><i class="bi bi-pencil"></i> Modifier</button>{% endif %}
@@ -32,6 +33,15 @@
   </div>
 </div>
 {% endif %}
+
+{% set next_s = overview.upcoming[0] if overview.upcoming else none %}
+<div class="row g-3 mb-3">
+  {{ stat('Étudiant(s)' ~ (' · ' ~ overview.invited ~ ' invité(s)' if overview.invited else ''), overview.joined, 'people', col='col-6 col-md-3') }}
+  {{ stat('Séances passées', overview.sessions_done, 'calendar-check', col='col-6 col-md-3') }}
+  {% if follow %}{{ stat('Présence de la classe', (overview.rate ~ ' %') if overview.rate is not none else '—', 'graph-up-arrow', progress=overview.rate, col='col-6 col-md-3') }}{% endif %}
+  {{ stat(('Prochaine séance · ' ~ next_s.course.name) if next_s else 'Prochaine séance', ('En cours' if next_s.is_live else next_s.starts_at | dt('%d/%m %H:%M')) if next_s else '—',
+          'calendar-event', href=url_for('zeus.session', session_id=next_s.id) if next_s else None, col='col-6 col-md-3', compact=True) }}
+</div>
 
 <div class="row g-3">
   <div class="col-lg-7">
@@ -80,15 +90,30 @@
       {% endif %}
     </div>
 
-    <div class="card"><div class="card-header"><i class="bi bi-people"></i> Étudiants</div>
+    <div class="card" id="etudiants"><div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+      <span><i class="bi bi-people"></i> Étudiants</span>
+      {% if k.members %}<div class="d-flex flex-wrap align-items-center gap-2">
+        <input class="form-control form-control-sm zeus-search" type="search" placeholder="Nom ou matricule" aria-label="Rechercher un étudiant" data-filter-text="#class-students">
+        {% if overview.invited %}<ul class="nav nav-pills zeus-filter" data-filter="#class-students" aria-label="Filtrer les étudiants">
+          <li class="nav-item"><button class="nav-link active" type="button" data-filter-kind="" aria-pressed="true">Tous</button></li>
+          <li class="nav-item"><button class="nav-link" type="button" data-filter-kind="member" aria-pressed="false">Membres</button></li>
+          <li class="nav-item"><button class="nav-link" type="button" data-filter-kind="invited" aria-pressed="false">Invités</button></li>
+        </ul>{% endif %}
+      </div>{% endif %}</div>
       <div class="table-responsive"><table class="table table-sm table-hover align-middle mb-0 zeus-rows">
-      <thead><tr><th></th><th>Nom et prénoms</th><th>Matricule DFS</th><th>Statut</th>{% if can_manage or can_message %}<th><span class="visually-hidden">Actions</span></th>{% endif %}</tr></thead>
-      <tbody>
-      {% for m in k.members %}{% set c = m.enrollment.candidate %}
-        <tr><td>{{ avatar(c, url_for('candidates.photo', candidate_id=c.id), 32, zoom=True) }}</td>
-          <td class="zr-main">{{ c.full_name }}<span class="zr-line"><code>{{ m.enrollment.matricule }}</code> · {{ 'Membre' if m.joined_at else 'Invité' }}</span></td>
+      <thead><tr><th></th><th>Nom et prénoms</th><th>Matricule DFS</th><th>Statut</th>{% if follow %}<th>Présence</th>{% endif %}{% if can_manage or can_message %}<th><span class="visually-hidden">Actions</span></th>{% endif %}</tr></thead>
+      <tbody id="class-students">
+      {% for m in k.members | sort(attribute='enrollment.candidate.full_name') %}{% set c = m.enrollment.candidate %}{% set p = presence.get(m.enrollment_id) %}
+        {% set n_notes = note_counts.get(m.enrollment_id, 0) if note_counts else 0 %}
+        <tr data-kind="{{ 'member' if m.joined_at else 'invited' }}" data-search="{{ c.full_name }} {{ m.enrollment.matricule }}"><td>{{ avatar(c, url_for('candidates.photo', candidate_id=c.id), 32, zoom=True) }}</td>
+          <td class="zr-main">{% if follow %}<a class="zr-link" href="{{ url_for('zeus.student', enrollment_id=m.enrollment_id, classe=k.id) }}">{{ c.full_name }}</a>{% else %}{{ c.full_name }}{% endif %}
+            {% if n_notes %}<a class="small text-decoration-none ms-1" href="{{ url_for('zeus.student', enrollment_id=m.enrollment_id, classe=k.id, _anchor='notes') }}"
+               title="{{ n_notes }} note(s) de l'équipe" aria-label="{{ n_notes }} note(s) de l'équipe sur {{ c.full_name }}"><i class="bi bi-journal-text" aria-hidden="true"></i>&nbsp;{{ n_notes }}</a>{% endif %}
+            <span class="zr-line"><code>{{ m.enrollment.matricule }}</code> · {{ 'Membre' if m.joined_at else 'Invité' }}{% if p and p.rate is not none %} · {{ p.rate }} % de présence{% endif %}</span></td>
           <td class="zr-hide"><code>{{ m.enrollment.matricule }}</code></td>
           <td class="zr-hide">{% if m.joined_at %}<span class="status status-success">Membre</span>{% else %}<span class="status status-warning">Invité</span>{% endif %}</td>
+          {% if follow %}<td class="zr-hide text-nowrap">{% if p and p.rate is not none %}<span class="status status-{{ p.badge }}" title="{{ p.present }} / {{ p.counted }} séance(s)">{{ p.rate }} %</span>
+            <span class="small text-muted">{{ p.absent }} abs.</span>{% else %}<span class="text-muted" title="Aucune séance passée">—</span>{% endif %}</td>{% endif %}
           {% if can_manage or can_message %}<td class="text-end zr-side"><div class="d-inline-flex gap-1">
             {% if can_message and m.joined_at %}<a class="btn btn-sm btn-outline-primary" href="{{ url_for('zeus.conversation', class_id=k.id, enrollment_id=m.enrollment_id, coach_id=current_user.id, _anchor='fin') }}"
                title="Écrire à {{ c.full_name }}" aria-label="Écrire à {{ c.full_name }}"><i class="bi bi-chat-dots"></i></a>{% endif %}
@@ -96,11 +121,25 @@
             <input type="hidden" name="member_id" value="{{ m.id }}"><button class="btn btn-sm btn-outline-danger" name="action" value="remove" title="Retirer" aria-label="Retirer {{ c.full_name }}"><i class="bi bi-person-dash"></i></button></form>{% endif %}
           </div></td>{% endif %}</tr>
       {% else %}
-        <tr><td colspan="5">{{ empty('people', "Aucun étudiant : invitez les inscrits de la cohorte.") }}</td></tr>
+        <tr><td colspan="6">{{ empty('people', "Aucun étudiant : invitez les inscrits de la cohorte.") }}</td></tr>
       {% endfor %}
+      {% if k.members %}<tr data-filter-empty hidden><td colspan="6">{{ empty('search', "Aucun étudiant ne correspond.") }}</td></tr>{% endif %}
       </tbody></table></div></div>
   </div>
   <div class="col-lg-5">
+    <div class="card mb-3"><div class="card-header d-flex justify-content-between align-items-center">
+      <span><i class="bi bi-calendar-event"></i> Prochaines séances</span>
+      <a class="small" href="{{ url_for('zeus.calendar', cohort=cohort.id, classe=k.id) }}">Calendrier</a></div>
+      <div class="list-group list-group-flush">
+      {% for s in overview.upcoming %}
+        <a class="list-group-item list-group-item-action zeus-session {{ 'is-live' if s.is_live }}" href="{{ url_for('zeus.session', session_id=s.id) }}">
+          <span class="d-flex justify-content-between gap-2"><strong>{{ s.course.name }}</strong>{% if s.is_live %}<span class="status status-success">En cours</span>{% endif %}</span>
+          <span class="small text-muted">{{ s.starts_at | dt('%d/%m %H:%M') }}–{{ s.ends_at | dt('%H:%M') }}{{ ' · toute la cohorte' if not s.klass }}{% if s.room %} · salle {{ s.room }}{% endif %}{% if s.coach %} · {{ s.coach.display_name }}{% endif %}</span>
+        </a>
+      {% else %}
+        <div class="list-group-item small text-muted">Aucune séance programmée prochainement.</div>
+      {% endfor %}
+      </div></div>
     {% if birthdays_on %}
     <div class="card mb-3"><div class="card-header d-flex justify-content-between align-items-center">
       <span><i class="bi bi-cake2"></i> Prochains anniversaires</span>
