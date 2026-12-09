@@ -328,6 +328,42 @@
     });
   });
 
+  // Row filters (Zeus class page, student profile), on the [data-kind] items of a list or table #rows: an
+  // <input data-filter-text="#rows"> keeps those whose data-search holds every typed word (accents ignored); a group
+  // [data-filter="#rows"] of buttons [data-filter-kind="x"] keeps those of kind x ("" = all). Both combine; a
+  // [data-filter-empty] element of #rows shows when nothing is left.
+  const fold = (s) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  function applyFilters(target) {
+    const rows = document.querySelector(target);
+    if (!rows) return;
+    const input = document.querySelector(`[data-filter-text="${target}"]`);
+    const words = fold(input ? input.value : "").split(/\s+/).filter(Boolean);
+    const chip = document.querySelector(`[data-filter="${target}"] [data-filter-kind].active`);
+    const kind = chip ? chip.dataset.filterKind : "";
+    let shown = 0;
+    rows.querySelectorAll("[data-kind]").forEach((item) => {
+      const text = fold(item.dataset.search || "");
+      const keep = words.every((w) => text.includes(w)) && (!kind || item.dataset.kind === kind);
+      item.hidden = !keep;
+      if (keep) shown += 1;
+    });
+    const empty = rows.querySelector("[data-filter-empty]");
+    if (empty) empty.hidden = shown > 0;
+  }
+  document.addEventListener("input", (e) => {
+    if (e.target.matches("[data-filter-text]")) applyFilters(e.target.dataset.filterText);
+  });
+  document.addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-filter] [data-filter-kind]");
+    if (!chip) return;
+    const group = chip.closest("[data-filter]");
+    group.querySelectorAll("[data-filter-kind]").forEach((c) => {
+      c.classList.toggle("active", c === chip);
+      c.setAttribute("aria-pressed", c === chip ? "true" : "false");
+    });
+    applyFilters(group.dataset.filter);
+  });
+
   // Tabs (Bootstrap data API) follow the URL hash, so a link or a redirect can open one: a redirect without a
   // fragment keeps the request's, so a form posted to action="…#admission" comes back on that tab.
   function initTabs() {

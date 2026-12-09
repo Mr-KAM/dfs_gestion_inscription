@@ -544,3 +544,30 @@ a.zeus-mchip:hover, a.zeus-mchip:focus-visible { color: var(--dfs-ink); box-shad
 .zeus-session-past > summary { padding: .6rem 1rem; font-size: .85rem; color: var(--dfs-muted); border-top: 1px solid var(--zeus-line); cursor: pointer; }
 [data-bs-theme="dark"] .zeus .zeus-session.is-live { background: rgba(114, 194, 105, .1); }
 
+
+/* ---- Student profile (zeus/student.html) and the class page's follow-up: facts, tabs, activity timeline, notes,
+   row search (app.js data-filter-text). */
+.zeus-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .3rem .9rem; margin: 0; font-size: .88rem; }
+.zeus-facts dt { font-weight: 500; color: var(--dfs-muted); }
+.zeus-facts dd { margin: 0; overflow-wrap: anywhere; }
+.zeus-tabs { flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; }
+.zeus-tabs .nav-link { white-space: nowrap; }
+.zeus-timeline-item { display: flex; align-items: flex-start; gap: .75rem; padding: .65rem 1rem; border-top: 1px solid var(--zeus-line); }
+.zeus-timeline-item:first-child { border-top: 0; }
+.zeus-timeline-item > div { flex: 1 1 auto; }
+.zeus-timeline-icon { flex: 0 0 auto; width: 30px; height: 30px; display: inline-grid; place-items: center;
+  background: var(--dfs-blue-light); color: var(--zeus-blue); }
+.zeus-timeline-item.is-present .zeus-timeline-icon { background: #ecf7ea; color: var(--zeus-green-dark); }
+.zeus-timeline-item.is-absent .zeus-timeline-icon { background: #fbeaec; color: #a52834; }
+.zeus-timeline-item.is-note .zeus-timeline-icon { background: #eceef7; color: var(--zeus-navy); }
+.zeus-timeline-time { flex: 0 0 auto; font-family: var(--font-mono); font-size: .7rem; color: var(--dfs-muted); white-space: nowrap; }
+@media (max-width: 575.98px) {
+  .zeus-timeline-item { flex-wrap: wrap; }
+  .zeus-timeline-time { width: 100%; padding-left: calc(30px + .75rem); }
+}
+.zeus-note { border-left: 3px solid var(--zeus-navy); }
+.zeus-search { width: 14rem; max-width: 100%; }
+[data-bs-theme="dark"] .zeus .zeus-timeline-item.is-present .zeus-timeline-icon { background: rgba(114, 194, 105, .16); color: #8fd486; }
+[data-bs-theme="dark"] .zeus .zeus-timeline-item.is-absent .zeus-timeline-icon { background: rgba(220, 53, 69, .2); color: #f2a3ab; }
+[data-bs-theme="dark"] .zeus .zeus-timeline-item.is-note .zeus-timeline-icon { background: var(--zeus-surface-2); color: var(--dfs-navy); }
+[data-bs-theme="dark"] .zeus .zeus-note { border-left-color: #8fb0f0; }

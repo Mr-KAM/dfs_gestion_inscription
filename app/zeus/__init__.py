@@ -5,16 +5,17 @@ from datetime import timedelta
 from flask import Blueprint, abort, flash, jsonify, make_response, redirect, render_template, request, url_for
 from flask import session as cookie_session  # `session` is the session (séance) view below
 from flask_login import current_user, login_required
+from werkzeug.utils import secure_filename
 
 from app.auth import _safe_next
 from app.extensions import db
 from app.models import (Cohort, Enrollment, User, ZeusBirthdayWish, ZeusClass, ZeusClassCoach, ZeusClassMember,
-                        ZeusClassRole, ZeusCourse, ZeusNotification, ZeusSession)
+                        ZeusClassRole, ZeusCourse, ZeusNotification, ZeusSession, ZeusStudentNote)
 from app.models.user import ROLE_ADMIN
 from app.services import (candidate_service, zeus_birthday_service, zeus_calendar_service, zeus_message_service,
-                          zeus_service)
+                          zeus_service, zeus_student_service)
 from app.services.candidate_service import BusinessError
-from app.utils import allow_camera, as_utc
+from app.utils import allow_camera, as_utc, csv_download
 
 bp = Blueprint("zeus", __name__, url_prefix="/zeus")
 
@@ -228,13 +229,92 @@ def klass(class_id: int):
         return redirect(url_for("zeus.klass", class_id=k.id))
     can_manage = zeus_service.can_manage_class(current_user, k)
     today = zeus_birthday_service.today()
+    follow = zeus_student_service.can_follow_class(current_user, k)  # presence, profiles, CSV export
+    presence = zeus_student_service.presence_summary(k) if follow else {}
     return render_template("zeus/class.html", k=k, cohort=c, invitable=zeus_service.invitable(k),
                            can_manage=can_manage, is_admin=is_admin, roles=zeus_service.class_roles(),
+                           follow=follow, presence=presence,
+                           overview=zeus_student_service.class_overview(k, current_user, presence),
+                           note_counts=zeus_student_service.note_counts([m.enrollment_id for m in k.members])
+                           if zeus_student_service.can_note_class(current_user, k) else None,
                            can_message=zeus_message_service.on_team(k, current_user),
                            birthdays=zeus_birthday_service.upcoming(zeus_birthday_service.class_people(k), today),
                            birthdays_on=zeus_birthday_service.scope() != zeus_birthday_service.SCOPE_OFF, today=today,
                            coach_choices=zeus_service.coach_choices(k) if can_manage else [],
                            call_targets=zeus_service.call_targets(current_user, k) if can_manage else [])
+
+
+@bp.get("/classes/<int:class_id>/etudiants.csv")
+def class_export(class_id: int):
+    """The class's students with their contact details and presence (zeus_student_service.CSV_COLUMNS)."""
+    k = db.get_or_404(ZeusClass, class_id)
+    c = _cohort(k.cohort_id)
+    if not zeus_student_service.can_follow_class(current_user, k):
+        abort(404)
+    rows = zeus_student_service.export_rows(k)
+    name = f"classe_{secure_filename(k.name) or k.id}_{secure_filename(c.name) or c.id}.csv"
+    return csv_download(zeus_student_service.CSV_COLUMNS, rows, name)
+
+
+# ---- student profile: presence, activity, path, the teaching staff's private notes
+
+def _note_action(e: Enrollment, action: str):
+    """The posted note (edit, delete), of this student only; abort unless the user may do the action."""
+    note = None
+    if action in ("note_edit", "note_delete"):
+        note = db.session.get(ZeusStudentNote, request.form.get("note_id", 0, type=int))
+        if note is None or note.enrollment_id != e.id:
+            abort(404)
+    allowed = {"note_add": lambda: zeus_student_service.can_note(current_user, e),
+               "note_edit": lambda: zeus_student_service.can_edit_note(current_user, note),
+               "note_delete": lambda: zeus_student_service.can_delete_note(current_user, note)}
+    if action not in allowed or not allowed[action]():
+        abort(403)
+    return note
+
+
+@bp.route("/etudiants/<int:enrollment_id>", methods=["GET", "POST"])
+def student(enrollment_id: int):
+    """For the teaching staff and the desk (zeus_student_service.can_view_student); ?classe=: the class one comes
+    from (back link)."""
+    e = db.get_or_404(Enrollment, enrollment_id)
+    c = _cohort(e.cohort_id)
+    if not zeus_student_service.can_view_student(current_user, e):
+        abort(404)
+    here = {"enrollment_id": e.id, "classe": request.args.get("classe", type=int)}
+    if request.method == "POST":
+        action = request.form.get("action", "")
+        note = _note_action(e, action)
+        try:
+            if action == "note_add":
+                zeus_student_service.add_note(e, request.form.get("body", ""), current_user)
+                flash("Note ajoutée : l'équipe pédagogique la voit, jamais l'étudiant.", "success")
+            elif action == "note_edit":
+                zeus_student_service.update_note(note, request.form.get("body", ""))
+                flash("Note modifiée.", "success")
+            else:
+                zeus_student_service.delete_note(note)
+                flash("Note supprimée.", "success")
+        except BusinessError as exc:
+            db.session.rollback()
+            flash(str(exc), "danger")
+        return redirect(url_for("zeus.student", **here, _anchor="notes"))
+    members = zeus_student_service.memberships(e)
+    rows = zeus_service.attendance_rows(e)
+    can_note = zeus_student_service.can_note(current_user, e)
+    notes = zeus_student_service.notes_for(e) if can_note else []
+    events, total = zeus_student_service.activity(e, current_user, rows, members, notes)
+    back = next((m.klass for m in members if m.class_id == here["classe"]), None)
+    return render_template(
+        "zeus/student.html", e=e, cand=e.candidate, cohort=c, members=members, back=back, rows=rows,
+        presence=zeus_student_service.presence(rows), courses=zeus_student_service.by_course(rows),
+        events=events, events_total=total, kinds=zeus_student_service.ACTIVITY_KINDS,
+        mark_labels=zeus_student_service.MARK_LABELS, logins=zeus_student_service.logins(e),
+        login_days=zeus_student_service.LOGIN_DAYS, birthday=zeus_student_service.birthday(e),
+        path=zeus_student_service.path(e), links=zeus_student_service.message_links(e, current_user, members),
+        can_note=can_note, notes=notes, note_max=zeus_student_service.NOTE_MAX_LENGTH,
+        editable={n.id for n in notes if zeus_student_service.can_edit_note(current_user, n)},
+        deletable={n.id for n in notes if zeus_student_service.can_delete_note(current_user, n)})
 
 
 @bp.post("/invitations-coach/<int:link_id>")
@@ -651,7 +731,7 @@ def roll_calls():
                 flash(str(exc), "danger")
             return redirect(url_for("zeus.roll_calls"))
         return allow_camera(make_response(render_template(
-            "zeus/my_attendance.html", e=e, rows=zeus_service.student_attendance(e, current_user),
+            "zeus/my_attendance.html", e=e, rows=zeus_service.student_attendance(e),
             code=request.args.get("code", "")[:200])))
     if request.method == "POST":
         abort(403)

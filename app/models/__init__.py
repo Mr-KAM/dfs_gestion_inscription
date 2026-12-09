@@ -15,7 +15,7 @@ from app.models.user import PasswordResetRequest, User
 from app.models.workstation import Room, Workstation
 from app.models.zeus import (ZeusAttendance, ZeusBirthdayWish, ZeusClass, ZeusClassCoach, ZeusClassMember,
                              ZeusClassRole, ZeusConversation, ZeusConversationRead, ZeusCourse, ZeusMessage,
-                             ZeusNotification, ZeusSession)
+                             ZeusNotification, ZeusSession, ZeusStudentNote)
 
 __all__ = ["Attendance", "AttendanceSession", "AuditLog", "Setting", "Candidate", "ClassInvitation", "Exercise",
            "ExerciseSubmission", "Incident", "Notification", "SasClass", "Visit", "KoboSubmission", "Sas",
@@ -24,4 +24,5 @@ __all__ = ["Attendance", "AttendanceSession", "AuditLog", "Setting", "Candidate"
            "PasswordResetRequest", "Evaluation", "Defense", "Jury", "JuryCandidate", "JuryMember", "CoachInvitation",
            "Lesson", "Cohort", "CohortCoach", "Enrollment", "ZeusAttendance", "ZeusClass", "ZeusClassMember",
            "ZeusCourse", "ZeusNotification", "ZeusSession", "ZeusClassCoach", "ZeusClassRole", "Activity", "Book",
-           "BookLoan", "ZeusConversation", "ZeusConversationRead", "ZeusMessage", "ZeusBirthdayWish"]
+           "BookLoan", "ZeusConversation", "ZeusConversationRead", "ZeusMessage", "ZeusBirthdayWish",
+           "ZeusStudentNote"]

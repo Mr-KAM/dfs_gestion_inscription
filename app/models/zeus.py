@@ -284,3 +284,20 @@ class ZeusBirthdayWish(db.Model):
         db.UniqueConstraint("recipient_id", "author_id", "birthday",
                             name="uq_zeus_birthday_wishes_recipient_author_birthday"),
     )
+
+
+class ZeusStudentNote(db.Model):
+    """A coach's private note on a student: read by the teaching staff (zeus_student_service.can_note), never by the
+    student. Edited by its author; deleted by its author or the admin. Plain text (links made clickable on display)."""
+    __tablename__ = "zeus_student_notes"
+
+    id = db.Column(db.Integer, primary_key=True)
+    enrollment_id = db.Column(db.Integer, db.ForeignKey("cohort_enrollments.id", ondelete="CASCADE"), nullable=False,
+                              index=True)
+    author_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="SET NULL"))
+    body = db.Column(db.Text, nullable=False)
+    created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow, index=True)
+    updated_at = db.Column(db.DateTime(timezone=True))  # empty: never edited
+
+    enrollment = db.relationship("Enrollment")
+    author = db.relationship("User")

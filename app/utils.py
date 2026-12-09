@@ -1,12 +1,14 @@
-"""Small shared helpers: time, normalisation, RBAC decorator, secret encryption."""
+"""Small shared helpers: time, normalisation, RBAC decorator, secret encryption, CSV downloads."""
 import base64
+import csv
 import hashlib
+import io
 import re
 import unicodedata
 from datetime import datetime, timezone
 from functools import wraps
 
-from flask import abort, current_app
+from flask import abort, current_app, send_file
 from flask_login import current_user, login_required
 
 
@@ -56,6 +58,26 @@ def norm_phone(value) -> str:
 
 def norm_cni(value) -> str:
     return re.sub(r"[^A-Z0-9]", "", str(value or "").upper())
+
+
+FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def neutralize_formula(value):
+    """CSV/formula injection: self-registered candidates control names, cities... A text cell starting
+    with = + - @ would be executed by Excel; a leading apostrophe makes it plain text."""
+    if isinstance(value, str) and value.startswith(FORMULA_PREFIXES):
+        return "'" + value
+    return value
+
+
+def csv_download(columns: list[str], rows: list[list], name: str):
+    """A CSV attachment: ';' + BOM (Excel FR friendly), cells holding ';' quoted. Cells are written as given: the
+    caller neutralizes user-typed text (neutralize_formula)."""
+    text = io.StringIO()
+    csv.writer(text, delimiter=";", lineterminator="\r\n").writerows([columns, *rows])
+    buffer = io.BytesIO(text.getvalue().encode("utf-8-sig"))
+    return send_file(buffer, mimetype="text/csv", as_attachment=True, download_name=name)
 
 
 def roles_required(*roles: str):

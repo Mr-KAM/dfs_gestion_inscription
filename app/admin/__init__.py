@@ -1,4 +1,3 @@
-import csv
 import io
 import os
 import re
@@ -25,7 +24,7 @@ from app.models.user import COACH_ROLES, ROLE_ADMIN, ROLE_CANDIDATE, ROLE_RESIDE
 from app.services import (account_service, attendance_service, audit_service, campus_service, candidate_service,
                           export_service, import_service, sas_service, settings_service, site_service)
 from app.services.audit_service import ACTION_LABELS
-from app.utils import allow_camera, utcnow
+from app.utils import allow_camera, csv_download, neutralize_formula, utcnow
 
 bp = Blueprint("admin", __name__, url_prefix="/admin")
 MIN_PASSWORD = 8
@@ -220,7 +219,7 @@ def _apply_upload(apply, *args):
 
 @bp.get("/rooms/template")
 def rooms_template():
-    return _csv_template(import_service.ROOM_COLUMNS, import_service.ROOM_EXAMPLE, "modele_salles.csv")
+    return csv_download(import_service.ROOM_COLUMNS, import_service.ROOM_EXAMPLE, "modele_salles.csv")
 
 
 @bp.post("/rooms/import")
@@ -386,7 +385,7 @@ def sas_students_export(sas_id: int):
     columns = ["Matricule", "Nom et prénoms", "Sexe", "Date de naissance", "Lieu de naissance", "Email", "Téléphone",
                "Classe", "Chambre", "Matériel", "Admis le", "Heures d'absence"]
     with pd.ExcelWriter(buffer) as writer:
-        pd.DataFrame([{k: _neutralize(v) for k, v in r.items()} for r in rows], columns=columns).to_excel(
+        pd.DataFrame([{k: neutralize_formula(v) for k, v in r.items()} for r in rows], columns=columns).to_excel(
             writer, index=False, sheet_name="Admis")
     buffer.seek(0)
     return send_file(buffer, mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -398,7 +397,7 @@ def sas_attendance_export(sas_id: int):
     """Excel: 'Synthèse' (one line per student) + 'Détail' (one line per student x roll call). CSV: the detail."""
     sas = db.get_or_404(Sas, sas_id)
     _hours, summary, detail = attendance_service.sas_report(sas)
-    clean = lambda rows: [{k: _neutralize(v) for k, v in row.items()} for row in rows]  # noqa: E731
+    clean = lambda rows: [{k: neutralize_formula(v) for k, v in row.items()} for row in rows]  # noqa: E731
     fmt = "xlsx" if request.args.get("format") == "xlsx" else "csv"
     audit_service.log("export", sas, {"kind": "attendance", "format": fmt, "rows": len(detail)})
     db.session.commit()
@@ -419,8 +418,8 @@ def sas_attendance_export(sas_id: int):
 @bp.get("/sas/<int:sas_id>/template")
 def sas_template(sas_id: int):
     sas = db.get_or_404(Sas, sas_id)
-    rows = [[_neutralize(v) for v in row] for row in sas_service.csv_rows(sas.members)]
-    return _csv_template(sas_service.CSV_COLUMNS, rows, f"attributions_sas_{sas.id}.csv")
+    rows = [[neutralize_formula(v) for v in row] for row in sas_service.csv_rows(sas.members)]
+    return csv_download(sas_service.CSV_COLUMNS, rows, f"attributions_sas_{sas.id}.csv")
 
 
 @bp.post("/sas/<int:sas_id>/import")
@@ -586,16 +585,9 @@ def import_confirm():
     return render_template("admin/import_result.html", stats=stats)
 
 
-def _csv_template(columns: list[str], rows: list[list[str]], name: str):
-    text = io.StringIO()
-    csv.writer(text, delimiter=";", lineterminator="\r\n").writerows([columns, *rows])  # quotes cells holding ';'
-    buffer = io.BytesIO(text.getvalue().encode("utf-8-sig"))  # ';' + BOM: Excel FR friendly
-    return send_file(buffer, mimetype="text/csv", as_attachment=True, download_name=name)
-
-
 @bp.get("/imports/results/template")
 def results_template():
-    return _csv_template(import_service.RESULT_COLUMNS, [import_service.RESULT_EXAMPLE], "modele_resultats_tests.csv")
+    return csv_download(import_service.RESULT_COLUMNS, [import_service.RESULT_EXAMPLE], "modele_resultats_tests.csv")
 
 
 @bp.post("/imports/results")
@@ -699,17 +691,6 @@ def _export_query(kind: str, group: str | None):
 
 
 
-FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
-
-
-def _neutralize(value):
-    """CSV/formula injection: self-registered candidates control names, cities... A text cell starting
-    with = + - @ would be executed by Excel; a leading apostrophe makes it plain text."""
-    if isinstance(value, str) and value.startswith(FORMULA_PREFIXES):
-        return "'" + value
-    return value
-
-
 @bp.get("/exports/<kind>")
 def export_download(kind: str):
     if kind not in EXPORTS:
@@ -717,7 +698,7 @@ def export_download(kind: str):
     group = request.args.get("group") if kind == "group" else None
     raw = (EXPORT_BUILDERS[kind]() if kind in EXPORT_BUILDERS
            else [export_service.recruitment_row(c) for c in db.session.scalars(_export_query(kind, group))])
-    rows = [{k: _neutralize(v) for k, v in r.items()} for r in raw]
+    rows = [{k: neutralize_formula(v) for k, v in r.items()} for r in raw]
     df = pd.DataFrame(rows)
     fmt = "xlsx" if request.args.get("format") == "xlsx" else "csv"
     audit_service.log("export", details={"kind": kind, "group": group, "format": fmt, "rows": len(rows)})
